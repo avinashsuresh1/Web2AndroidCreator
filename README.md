@@ -1,8 +1,8 @@
 # Web-to-Android App Packager & Converter
 
-A native Python desktop interface and command-line utility that packages arbitrary Web Component-based web applications (HTML, CSS, JS) into fully buildable, production-ready native Android Studio projects.
+A cross-platform Python desktop interface and command-line utility that packages web applications (HTML, CSS, and JavaScript) into buildable Android projects.
 
-It embeds your modular web application inside a hardware-accelerated Kotlin `WebView` wrapper, configuring all gradle settings, package directories, application metadata, and OS permissions automatically.
+It embeds your web application inside a hardware-accelerated Java `WebView` wrapper, configuring Gradle files, package directories, application metadata, and Android permissions automatically.
 
 ---
 
@@ -19,7 +19,7 @@ When you feed a web application into the converter, it carries out a five-step c
   │                   CONVERTER ENGINE                       │
   │  1. Verifies entry point (index.html)                    │
   │  2. Packages web files into Android Assets folder        │
-  │  3. Creates package directory hierarchy (Java/Kotlin)    │
+  │  3. Creates package directory hierarchy (Java)           │
   │  4. Injects permissions, orientation, & app metadata      │
   │  5. Configures native WebChromeClient permission bridge  │
   └──────────────────────────────────────────────────────────┘
@@ -37,7 +37,7 @@ When you feed a web application into the converter, it carries out a five-step c
 
 ### What is an `.apk` File?
 An `.apk` (Android Package) file is simply a **standard ZIP archive**. If you change the extension of a compiled APK to `.zip` and extract it, you will find:
-* `classes.dex`: The compiled native Java/Kotlin WebView container (bytecode).
+* `classes.dex`: The compiled Java WebView container (bytecode).
 * `assets/`: **Your exact web application** running inside the app wrapper.
 * `AndroidManifest.xml`: Compiled binary configuration specifying permissions and orientation.
 * `resources.arsc` & `res/`: UI values, styling themes, and the app launcher icon.
@@ -53,7 +53,7 @@ An `.apk` (Android Package) file is simply a **standard ZIP archive**. If you ch
 * **Launcher Icon Detection**: Uses a raster icon named `app_icon`, `app-icon`, `icon`, `favicon`, or `logo` from the web app assets; falls back to the built-in vector when none is found.
 * **Auto-Permission Binder**: Map common permissions (Internet, Camera, Location, Recording, Storage) via checkboxes/flags and generate the matching Android permissions codes.
 * **Integrated Async Compiler**: Spawns compilation threads that build APKs without blocking the user interface loop. Direct builds use AAPT2, javac, D8, zipalign, and apksigner for aligned v2+ APK signatures.
-* **Full Mobile Frame Emulation**: Run and inspect your Web Components inside the sandbox to ensure mobile responsiveness.
+* **Mobile Preview**: Run and inspect your web app in a phone-sized frame to check mobile responsiveness.
 
 ---
 
@@ -99,8 +99,10 @@ python converter.py
 ### 2. Command Line CLI
 Run the converter by specifying the source and output paths (no GUI package dependencies are required in CLI mode):
 ```bash
-python converter.py --src ./my-web-app --output ./my-android-project --name "My App" --package "com.company.myapp" --permissions "internet,camera,location"
+python converter.py --src ./my-web-app/dist --output ./my-android-project --name "My App" --package "com.company.myapp" --permissions "internet,camera,location" --compile
 ```
+
+The direct compiler writes the debug APK to `app/build/outputs/apk/debug/app-debug.apk` inside the output project.
 
 #### CLI Flags:
 * `--src`: Path to source web application folder (must contain `index.html`).
@@ -135,7 +137,7 @@ If your app needs the camera or microphone, make sure you:
      .then(stream => { /* Use webcam stream */ })
      .catch(err => { console.error("Permission denied", err); });
    ```
-   The generated Kotlin WebChromeClient will automatically request the system permissions dialog and map it to your JS request.
+   The generated Java `WebChromeClient` requests the Android permission and maps the result back to your web app.
 
 ### 4. Remote Debugging
 To inspect your app while running on a real Android device:
