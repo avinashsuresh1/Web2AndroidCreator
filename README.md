@@ -63,7 +63,7 @@ An `.apk` (Android Package) file is simply a **standard ZIP archive**. If you ch
 * **Python 3.x**.
 * **Java JDK 17 or higher**, with `java`, `javac`, and `keytool` available through `PATH` or `JAVA_HOME`.
 * **PyQt6** only if you want to use the desktop GUI (`pip install PyQt6`). The CLI does not require PyQt6.
-* **Internet access for the first direct APK build**. The converter downloads the Android platform, AAPT2, R8, and the host-specific Android Build Tools into `~/.antigravity-sdk`.
+* **Internet access for the first direct APK build**. The converter downloads the Android platform, AAPT2, R8, and host-specific Android Build Tools into `~/.web2android-sdk`. If an older `~/.antigravity-sdk` cache exists, the converter reuses its tools and debug signing key; Antigravity itself is not required.
 * **Android Studio or Gradle is optional**. You only need either one if you want to build the generated Android Studio project with Gradle instead of using the direct compiler.
 
 ---

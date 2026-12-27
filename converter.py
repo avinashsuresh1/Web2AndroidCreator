@@ -663,7 +663,14 @@ class AndroidConverter:
         self.log("\nInitiating Direct APK Compilation (Zero-SDK / Direct Compiler Toolchain)...")
         
         home_dir = os.path.expanduser("~")
-        tools_dir = os.path.join(home_dir, ".antigravity-sdk")
+        tools_dir = os.path.join(home_dir, ".web2android-sdk")
+
+        # Reuse tools and the signing key from older versions without moving or
+        # deleting the legacy cache. Keeping the same debug key allows updates to
+        # apps previously installed from this utility.
+        if not self.migrate_legacy_tool_cache(tools_dir):
+            self.log("[ERROR] Could not preserve the existing debug signing key during cache migration.")
+            return False
         
         # 1. Download tools if needed
         self.log("Step 1/6: Checking compiler tools...")
@@ -942,6 +949,46 @@ class AndroidConverter:
         except Exception:
             pass
             
+        return True
+
+    def migrate_legacy_tool_cache(self, tools_dir):
+        """Copy cached Android tools from the old Antigravity-named folder."""
+        legacy_dir = os.path.join(os.path.expanduser("~"), ".antigravity-sdk")
+        if not os.path.isdir(legacy_dir):
+            return True
+
+        cached_files = (
+            "android-35.jar",
+            "r8.jar",
+            "aapt2-8.6.1-11315950",
+            "aapt2-8.6.1-11315950.exe",
+            "zipalign",
+            "zipalign.exe",
+            "libwinpthread-1.dll",
+            "debug.keystore",
+            os.path.join("lib", "apksigner.jar"),
+        )
+        copied_files = []
+        for relative_path in cached_files:
+            old_path = os.path.join(legacy_dir, relative_path)
+            new_path = os.path.join(tools_dir, relative_path)
+            if not os.path.isfile(old_path) or os.path.exists(new_path):
+                continue
+
+            try:
+                os.makedirs(os.path.dirname(new_path), exist_ok=True)
+                shutil.copy2(old_path, new_path)
+                copied_files.append(relative_path)
+            except Exception as e:
+                self.log(f"Warning: Could not reuse cached tool {relative_path}: {e}")
+                if relative_path == "debug.keystore":
+                    return False
+
+        if copied_files:
+            self.log(
+                "Reused cached Android tools from ~/.antigravity-sdk in ~/.web2android-sdk "
+                "without changing the legacy cache."
+            )
         return True
 
 
