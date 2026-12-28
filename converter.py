@@ -141,6 +141,24 @@ class AndroidConverter:
         candidates.sort()
         return candidates[0][3]
 
+    def uses_tauri_project_api(self, src_dir):
+        """Detect web apps that use Tauri's native project-directory command."""
+        text_extensions = {".html", ".js", ".mjs", ".ts", ".tsx", ".json"}
+        for root, dirs, files in os.walk(src_dir):
+            dirs.sort(key=str.casefold)
+            for filename in files:
+                if os.path.splitext(filename)[1].lower() not in text_extensions:
+                    continue
+                path = os.path.join(root, filename)
+                try:
+                    with open(path, "r", encoding="utf-8", errors="replace") as source_file:
+                        source = source_file.read()
+                except OSError:
+                    continue
+                if "__TAURI_INTERNALS__" in source and "open_project_directory" in source:
+                    return True
+        return False
+
     def convert(self, src_dir, output_dir, config):
         """Converts web application in src_dir to Android Gradle project in output_dir"""
         self.log(f"Starting conversion...")
@@ -232,7 +250,13 @@ class AndroidConverter:
             f.write(manifest_content)
 
         # 2. MainActivity.java
-        main_activity_content = MAIN_ACTIVITY_JAVA_TEMPLATE.replace("{package_name}", package_name).replace("{{", "{").replace("}}", "}")
+        uses_tauri_project_api = self.uses_tauri_project_api(src_dir)
+        tauri_project_picker_enabled = "true" if uses_tauri_project_api else "false"
+        if uses_tauri_project_api:
+            self.log("Detected Tauri project-folder access; enabling Android's folder picker bridge.")
+        main_activity_content = MAIN_ACTIVITY_JAVA_TEMPLATE.replace("{package_name}", package_name)\
+                                                            .replace("{tauri_project_picker_enabled}", tauri_project_picker_enabled)\
+                                                            .replace("{{", "{").replace("}}", "}")
         with open(os.path.join(java_src_path, 'MainActivity.java'), 'w', encoding='utf-8') as f:
             f.write(main_activity_content)
 

@@ -33,10 +33,14 @@ MANIFEST_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 MAIN_ACTIVITY_JAVA_TEMPLATE = """package {package_name};
 
 import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.util.Log;
 import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -45,20 +49,44 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.ValueCallback;
 import android.widget.Toast;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.ArrayList;
+import java.util.Locale;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {{
 
     private static final String APP_ASSET_HOST = "appassets.androidplatform.net";
+    private static final boolean ENABLE_TAURI_PROJECT_PICKER = {tauri_project_picker_enabled};
+    private static final int WEB_FILE_CHOOSER_REQUEST_CODE = 1002;
+    private static final int PROJECT_DIRECTORY_REQUEST_CODE = 1003;
     private WebView webView;
     private final int permissionRequestCode = 1001;
     private PermissionRequest pendingPermissionRequest = null;
+    private ValueCallback<Uri[]> pendingFileChooserCallback = null;
+    private String pendingProjectCallId = null;
+    private String pendingProjectCommand = null;
+    private String pendingProjectArgsJson = "{}";
+
+    private static final String TAURI_BRIDGE_SCRIPT =
+            "<script>(function(){{const calls=new Map();let next=1;" +
+            "window.__TAURI__=window.__TAURI__||{{}};window.__TAURI_INTERNALS__=window.__TAURI_INTERNALS__||{{}};" +
+            "window.__TAURI_INTERNALS__.invoke=function(command,args){{return new Promise(function(resolve,reject){{" +
+            "const id=String(next++);calls.set(id,{{resolve:resolve,reject:reject}});" +
+            "window.__nativeProjectBridge.invoke(id,command,JSON.stringify(args||{{}}));" +
+            "}});}};window.__resolveAndroidInvoke=function(id,result,error){{const call=calls.get(id);" +
+            "if(!call)return;calls.delete(id);if(error){{const ex=new Error(error.message||'Android operation failed');" +
+            "ex.name=error.name||'Error';call.reject(ex);}}else{{call.resolve(JSON.parse(result));}}}};" +
+            "}})();</script>";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
@@ -66,6 +94,9 @@ public class MainActivity extends Activity {{
 
         webView = new WebView(this);
         webView.clearCache(true);
+        if (ENABLE_TAURI_PROJECT_PICKER) {{
+            webView.addJavascriptInterface(new AndroidProjectBridge(), "__nativeProjectBridge");
+        }}
         setContentView(webView);
 
         WebSettings settings = webView.getSettings();
@@ -94,6 +125,25 @@ public class MainActivity extends Activity {{
         }});
 
         webView.setWebChromeClient(new WebChromeClient() {{
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
+                    FileChooserParams fileChooserParams) {{
+                if (pendingFileChooserCallback != null) {{
+                    pendingFileChooserCallback.onReceiveValue(null);
+                }}
+                pendingFileChooserCallback = filePathCallback;
+                try {{
+                    Intent intent = fileChooserParams.createIntent();
+                    startActivityForResult(intent, WEB_FILE_CHOOSER_REQUEST_CODE);
+                    return true;
+                }} catch (Exception e) {{
+                    pendingFileChooserCallback = null;
+                    filePathCallback.onReceiveValue(null);
+                    Log.e("WebViewFilePicker", "Unable to open Android file picker", e);
+                    return false;
+                }}
+            }}
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage message) {{
                 Log.d("WebViewConsole", message.message() + " (" + message.sourceId() + ":" + message.lineNumber() + ")");
@@ -163,6 +213,17 @@ public class MainActivity extends Activity {{
         }}
 
         try {{
+            if (ENABLE_TAURI_PROJECT_PICKER && "index.html".equals(path)) {{
+                String html = new String(readAll(getAssets().open(path)), StandardCharsets.UTF_8);
+                int headEnd = html.toLowerCase(Locale.ROOT).indexOf("</head>");
+                if (headEnd >= 0) {{
+                    html = html.substring(0, headEnd) + TAURI_BRIDGE_SCRIPT + html.substring(headEnd);
+                }} else {{
+                    html = TAURI_BRIDGE_SCRIPT + html;
+                }}
+                return new WebResourceResponse(
+                        getMimeType(path), "UTF-8", new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+            }}
             return new WebResourceResponse(getMimeType(path), "UTF-8", getAssets().open(path));
         }} catch (IOException e) {{
             Log.e("WebViewAssets", "Unable to open packaged asset: " + path, e);
@@ -190,6 +251,312 @@ public class MainActivity extends Activity {{
                 Collections.<String, String>emptyMap(),
                 new ByteArrayInputStream(new byte[0])
         );
+    }}
+
+    private byte[] readAll(InputStream input) throws IOException {{
+        try (InputStream stream = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {{
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = stream.read(buffer)) != -1) {{
+                output.write(buffer, 0, count);
+            }}
+            return output.toByteArray();
+        }}
+    }}
+
+    private final class AndroidProjectBridge {{
+        @JavascriptInterface
+        public void invoke(String requestId, String command, String argsJson) {{
+            if ("open_project_directory".equals(command) || "create_new_project_directory".equals(command)) {{
+                runOnUiThread(new Runnable() {{
+                    @Override public void run() {{ openProjectDirectory(requestId, command, argsJson); }}
+                }});
+            }} else if ("save_project_directory".equals(command)
+                    || "rename_file".equals(command) || "delete_file".equals(command)) {{
+                runOnUiThread(new Runnable() {{
+                    @Override public void run() {{ handleProjectMutation(requestId, command, argsJson); }}
+                }});
+            }} else {{
+                rejectProjectCall(requestId, "Error", "Unsupported Android command: " + command);
+            }}
+        }}
+    }}
+
+    private void openProjectDirectory(String requestId, String command, String argsJson) {{
+        if (pendingProjectCallId != null) {{
+            rejectProjectCall(pendingProjectCallId, "AbortError", "A project folder request was replaced.");
+        }}
+        pendingProjectCallId = requestId;
+        pendingProjectCommand = command;
+        pendingProjectArgsJson = argsJson == null ? "{{}}" : argsJson;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {{
+            startActivityForResult(intent, PROJECT_DIRECTORY_REQUEST_CODE);
+        }} catch (Exception e) {{
+            pendingProjectCallId = null;
+            rejectProjectCall(requestId, "Error", "Unable to open Android folder picker: " + e.getMessage());
+        }}
+    }}
+
+    private JSONObject readProjectDirectory(Uri treeUri) throws Exception {{
+        JSONObject files = new JSONObject();
+        String rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
+        readProjectFiles(treeUri, rootDocumentId, "", files);
+        JSONObject result = new JSONObject();
+        result.put("path", treeUri.toString());
+        result.put("files", files);
+        return result;
+    }}
+
+    private void handleProjectMutation(String requestId, String command, String argsJson) {{
+        try {{
+            JSONObject args = new JSONObject(argsJson == null ? "{{}}" : argsJson);
+            Uri treeUri = Uri.parse(args.optString("path", ""));
+            if (treeUri.toString().length() == 0) {{
+                rejectProjectCall(requestId, "Error", "No project folder is selected.");
+                return;
+            }}
+            if ("save_project_directory".equals(command)) {{
+                writeProjectFiles(treeUri, args.getJSONObject("files"));
+            }} else if ("delete_file".equals(command)) {{
+                deleteProjectFile(treeUri, args.optString("relPath", ""));
+            }} else if ("rename_file".equals(command)) {{
+                renameProjectFile(treeUri, args.optString("oldRel", ""), args.optString("newRel", ""));
+            }}
+            resolveProjectCall(requestId, "null");
+        }} catch (Exception e) {{
+            rejectProjectCall(requestId, "Error", "Unable to update the project folder: " + e.getMessage());
+        }}
+    }}
+
+    private Uri findProjectChild(Uri treeUri, Uri parentUri, String name) throws Exception {{
+        String parentId = parentUri.equals(treeUri)
+                ? DocumentsContract.getTreeDocumentId(treeUri)
+                : DocumentsContract.getDocumentId(parentUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
+        String[] columns = {{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        }};
+        try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {{
+            if (cursor == null) return null;
+            int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            while (cursor.moveToNext()) {{
+                if (name.equals(cursor.getString(nameColumn))) {{
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idColumn));
+                }}
+            }}
+        }}
+        return null;
+    }}
+
+    private Uri ensureProjectDirectory(Uri treeUri, Uri parentUri, String name) throws Exception {{
+        Uri existing = findProjectChild(treeUri, parentUri, name);
+        if (existing != null) return existing;
+        Uri created = DocumentsContract.createDocument(
+                getContentResolver(), parentUri, DocumentsContract.Document.MIME_TYPE_DIR, name);
+        if (created == null) throw new IOException("Unable to create folder " + name);
+        return DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
+    }}
+
+    private Uri findProjectFile(Uri treeUri, String relativePath) throws Exception {{
+        String[] parts = relativePath.split("/");
+        if (parts.length == 0) return null;
+        Uri parentUri = treeUri;
+        for (int i = 0; i < parts.length - 1; i++) {{
+            if (parts[i].length() == 0 || ".".equals(parts[i]) || "..".equals(parts[i])) return null;
+            parentUri = findProjectChild(treeUri, parentUri, parts[i]);
+            if (parentUri == null) return null;
+        }}
+        String filename = parts[parts.length - 1];
+        if (filename.length() == 0 || ".".equals(filename) || "..".equals(filename)) return null;
+        return findProjectChild(treeUri, parentUri, filename);
+    }}
+
+    private void writeProjectFile(Uri treeUri, String relativePath, String content) throws Exception {{
+        String[] parts = relativePath.split("/");
+        if (parts.length == 0) throw new IOException("Invalid project file path.");
+        Uri parentUri = treeUri;
+        for (int i = 0; i < parts.length - 1; i++) {{
+            if (parts[i].length() == 0 || ".".equals(parts[i]) || "..".equals(parts[i]))
+                throw new IOException("Invalid project file path.");
+            parentUri = ensureProjectDirectory(treeUri, parentUri, parts[i]);
+        }}
+        String filename = parts[parts.length - 1];
+        if (filename.length() == 0 || ".".equals(filename) || "..".equals(filename))
+            throw new IOException("Invalid project file name.");
+        Uri existing = findProjectChild(treeUri, parentUri, filename);
+        Uri documentUri = existing;
+        if (documentUri == null) {{
+            Uri created = DocumentsContract.createDocument(
+                    getContentResolver(), parentUri, "text/plain", filename);
+            if (created == null) throw new IOException("Unable to create " + filename);
+            documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
+        }}
+        try (java.io.OutputStream output = getContentResolver().openOutputStream(documentUri, "wt")) {{
+            if (output == null) throw new IOException("Unable to write " + filename);
+            output.write(content.getBytes(StandardCharsets.UTF_8));
+        }}
+    }}
+
+    private void writeProjectFiles(Uri treeUri, JSONObject files) throws Exception {{
+        java.util.Iterator<String> paths = files.keys();
+        while (paths.hasNext()) {{
+            String relativePath = paths.next();
+            String lowerPath = relativePath.toLowerCase(Locale.ROOT);
+            if (!lowerPath.endsWith(".yaml") && !lowerPath.endsWith(".yml")) continue;
+            writeProjectFile(treeUri, relativePath, files.optString(relativePath, ""));
+        }}
+    }}
+
+    private void deleteProjectFile(Uri treeUri, String relativePath) throws Exception {{
+        Uri fileUri = findProjectFile(treeUri, relativePath);
+        if (fileUri != null && !DocumentsContract.deleteDocument(getContentResolver(), fileUri)) {{
+            throw new IOException("Unable to delete " + relativePath);
+        }}
+    }}
+
+    private void renameProjectFile(Uri treeUri, String oldPath, String newPath) throws Exception {{
+        Uri oldUri = findProjectFile(treeUri, oldPath);
+        if (oldUri == null) return;
+        try (InputStream input = getContentResolver().openInputStream(oldUri)) {{
+            if (input == null) throw new IOException("Unable to read " + oldPath);
+            String contents = new String(readAll(input), StandardCharsets.UTF_8);
+            writeProjectFile(treeUri, newPath, contents);
+        }}
+        DocumentsContract.deleteDocument(getContentResolver(), oldUri);
+    }}
+
+    private JSONObject createProjectDirectory(Uri parentTreeUri, JSONObject defaultFiles) throws Exception {{
+        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(
+                parentTreeUri, DocumentsContract.getTreeDocumentId(parentTreeUri));
+        String folderName = "New Project";
+        int suffix = 2;
+        while (findProjectChild(parentTreeUri, parentUri, folderName) != null) {{
+            folderName = "MusicDL Project " + suffix++;
+        }}
+        Uri created = DocumentsContract.createDocument(
+                getContentResolver(), parentUri, DocumentsContract.Document.MIME_TYPE_DIR, folderName);
+        if (created == null) throw new IOException("Unable to create a project folder.");
+        Uri projectTreeUri = DocumentsContract.buildTreeDocumentUri(
+                created.getAuthority(), DocumentsContract.getDocumentId(created));
+        writeProjectFiles(projectTreeUri, defaultFiles);
+        JSONObject result = new JSONObject();
+        result.put("path", projectTreeUri.toString());
+        result.put("files", defaultFiles);
+        return result;
+    }}
+
+    private void readProjectFiles(Uri treeUri, String parentDocumentId, String parentPath,
+            JSONObject files) throws Exception {{
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocumentId);
+        String[] columns = {{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        }};
+        try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {{
+            if (cursor == null) return;
+            int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+            int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            int mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            while (cursor.moveToNext()) {{
+                String documentId = cursor.getString(idColumn);
+                String name = cursor.getString(nameColumn);
+                String mimeType = cursor.getString(mimeColumn);
+                if (name == null || name.length() == 0) continue;
+                String relativePath = parentPath.length() == 0 ? name : parentPath + "/" + name;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)) {{
+                    readProjectFiles(treeUri, documentId, relativePath, files);
+                }} else {{
+                    String lowerName = name.toLowerCase(Locale.ROOT);
+                    if (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")) continue;
+                    Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+                    try (InputStream input = getContentResolver().openInputStream(documentUri)) {{
+                        if (input != null) {{
+                            files.put(relativePath, new String(readAll(input), StandardCharsets.UTF_8));
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }}
+
+    private void resolveProjectCall(String requestId, String resultJson) {{
+        String script = "window.__resolveAndroidInvoke(" + JSONObject.quote(requestId) + ","
+                + JSONObject.quote(resultJson) + ",null);";
+        runOnUiThread(new Runnable() {{
+            @Override public void run() {{ webView.evaluateJavascript(script, null); }}
+        }});
+    }}
+
+    private void rejectProjectCall(String requestId, String errorName, String message) {{
+        if (requestId == null) return;
+        JSONObject error = new JSONObject();
+        try {{
+            error.put("name", errorName);
+            error.put("message", message);
+        }} catch (Exception ignored) {{
+        }}
+        String script = "window.__resolveAndroidInvoke(" + JSONObject.quote(requestId) + ",null," + error + ");";
+        runOnUiThread(new Runnable() {{
+            @Override public void run() {{ webView.evaluateJavascript(script, null); }}
+        }});
+    }}
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == WEB_FILE_CHOOSER_REQUEST_CODE) {{
+            ValueCallback<Uri[]> callback = pendingFileChooserCallback;
+            pendingFileChooserCallback = null;
+            if (callback != null) {{
+                Uri[] results = null;
+                if (resultCode == RESULT_OK && data != null) {{
+                    if (data.getClipData() != null) {{
+                        int count = data.getClipData().getItemCount();
+                        results = new Uri[count];
+                        for (int i = 0; i < count; i++) results[i] = data.getClipData().getItemAt(i).getUri();
+                    }} else if (data.getData() != null) {{
+                        results = new Uri[] {{ data.getData() }};
+                    }}
+                }}
+                callback.onReceiveValue(results);
+            }}
+            return;
+        }}
+        if (requestCode == PROJECT_DIRECTORY_REQUEST_CODE) {{
+            String requestId = pendingProjectCallId;
+            String command = pendingProjectCommand;
+            String argsJson = pendingProjectArgsJson;
+            pendingProjectCallId = null;
+            pendingProjectCommand = null;
+            pendingProjectArgsJson = "{{}}";
+            if (requestId == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {{
+                rejectProjectCall(requestId, "AbortError", "Folder selection was canceled.");
+                return;
+            }}
+            Uri treeUri = data.getData();
+            int takeFlags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            try {{
+                getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+                JSONObject project;
+                if ("create_new_project_directory".equals(command)) {{
+                    JSONObject args = new JSONObject(argsJson);
+                    project = createProjectDirectory(treeUri, args.getJSONObject("defaultFiles"));
+                }} else {{
+                    project = readProjectDirectory(treeUri);
+                }}
+                resolveProjectCall(requestId, project.toString());
+            }} catch (Exception e) {{
+                rejectProjectCall(requestId, "Error", "Unable to read the selected project folder: " + e.getMessage());
+            }}
+        }}
     }}
 
     @Override
