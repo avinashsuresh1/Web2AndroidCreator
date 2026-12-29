@@ -77,10 +77,10 @@ public class MainActivity extends Activity {{
     private String pendingProjectCommand = null;
     private String pendingProjectArgsJson = "{}";
 
-    private static final String TAURI_BRIDGE_SCRIPT =
+    private static final String ANDROID_PROJECT_BRIDGE_SCRIPT =
             "<script>(function(){{const calls=new Map();let next=1;" +
-            "window.__TAURI__=window.__TAURI__||{{}};window.__TAURI_INTERNALS__=window.__TAURI_INTERNALS__||{{}};" +
-            "window.__TAURI_INTERNALS__.invoke=function(command,args){{return new Promise(function(resolve,reject){{" +
+            "window.__WEB2ANDROID__=window.__WEB2ANDROID__||{{}};" +
+            "window.__WEB2ANDROID__.invoke=function(command,args){{return new Promise(function(resolve,reject){{" +
             "const id=String(next++);calls.set(id,{{resolve:resolve,reject:reject}});" +
             "window.__nativeProjectBridge.invoke(id,command,JSON.stringify(args||{{}}));" +
             "}});}};window.__resolveAndroidInvoke=function(id,result,error){{const call=calls.get(id);" +
@@ -217,9 +217,9 @@ public class MainActivity extends Activity {{
                 String html = new String(readAll(getAssets().open(path)), StandardCharsets.UTF_8);
                 int headEnd = html.toLowerCase(Locale.ROOT).indexOf("</head>");
                 if (headEnd >= 0) {{
-                    html = html.substring(0, headEnd) + TAURI_BRIDGE_SCRIPT + html.substring(headEnd);
+                    html = html.substring(0, headEnd) + ANDROID_PROJECT_BRIDGE_SCRIPT + html.substring(headEnd);
                 }} else {{
-                    html = TAURI_BRIDGE_SCRIPT + html;
+                    html = ANDROID_PROJECT_BRIDGE_SCRIPT + html;
                 }}
                 return new WebResourceResponse(
                         getMimeType(path), "UTF-8", new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
