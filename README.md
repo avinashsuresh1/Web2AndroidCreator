@@ -57,25 +57,23 @@ An `.apk` (Android Package) file is simply a **standard ZIP archive**. If you ch
 
 ### Project File Types on Android
 
-When an Android web app uses the project-folder picker, the converter assigns a MIME type from the file extension when it creates a project file. This helps Android document providers preserve the intended filename. Common mappings are:
+When an Android web app uses the project-folder picker, the converter asks Android's `MimeTypeMap` for the MIME type when it creates a project file. Android 15's MIME database includes common extensions such as:
 
 | Extensions | MIME type |
 | --- | --- |
-| `.txt`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.log` | `text/plain` |
+| `.txt` | `text/plain` |
 | `.md`, `.markdown` | `text/markdown` |
 | `.csv` | `text/csv` |
 | `.tsv` | `text/tab-separated-values` |
 | `.json` | `application/json` |
 | `.yaml`, `.yml` | `application/yaml` |
-| `.toml` | `application/toml` |
 | `.xml` | `application/xml` |
 | `.html`, `.htm` | `text/html` |
 | `.css` | `text/css` |
-| `.js`, `.mjs`, `.cjs` | `text/javascript` |
-| `.ts`, `.tsx`, `.jsx`, `.sh`, `.py`, `.rs`, `.java`, `.kt`, `.c`, `.cpp`, `.h`, `.sql` | `text/plain` |
+| `.js`, `.mjs` | `text/javascript` |
 | `.svg` | `image/svg+xml` |
 
-Other extensions use Android's MIME database when it has a match.
+The utility only supplies compatibility MIME types for YAML when Android has no mapping, and for TOML, which is absent from Android 15's MIME database. Other unrecognized extensions use `application/octet-stream`. Android document providers are checked for the requested filename after creation, with a rename attempt if they changed it.
 
 ---
 

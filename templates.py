@@ -344,25 +344,10 @@ public class MainActivity extends Activity {{
         int dot = filename.lastIndexOf('.');
         if (dot < 0 || dot == filename.length() - 1) return "application/octet-stream";
         String extension = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
-        switch (extension) {{
-            case "txt": case "ini": case "cfg": case "conf": case "properties": case "env": case "log":
-            case "sh": case "py": case "rs": case "java": case "kt": case "c": case "cpp": case "h": case "sql":
-            case "ts": case "tsx": case "jsx":
-                return "text/plain";
-            case "md": case "markdown": return "text/markdown";
-            case "csv": return "text/csv";
-            case "tsv": return "text/tab-separated-values";
-            case "json": return "application/json";
-            case "yaml": case "yml": return "application/yaml";
-            case "toml": return "application/toml";
-            case "xml": return "application/xml";
-            case "html": case "htm": return "text/html";
-            case "css": return "text/css";
-            case "js": case "mjs": case "cjs": return "text/javascript";
-            case "svg": return "image/svg+xml";
-        }}
         String mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
         if (mimeType != null) return mimeType;
+        if ("yaml".equals(extension) || "yml".equals(extension)) return "application/yaml";
+        if ("toml".equals(extension)) return "application/toml";
         return "application/octet-stream";
     }}
 
