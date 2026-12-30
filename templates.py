@@ -340,6 +340,58 @@ public class MainActivity extends Activity {{
         }}
     }}
 
+    private String mimeTypeForFilename(String filename) {{
+        int dot = filename.lastIndexOf('.');
+        if (dot < 0 || dot == filename.length() - 1) return "application/octet-stream";
+        String extension = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+        switch (extension) {{
+            case "txt": case "ini": case "cfg": case "conf": case "properties": case "env": case "log":
+            case "sh": case "py": case "rs": case "java": case "kt": case "c": case "cpp": case "h": case "sql":
+            case "ts": case "tsx": case "jsx":
+                return "text/plain";
+            case "md": case "markdown": return "text/markdown";
+            case "csv": return "text/csv";
+            case "tsv": return "text/tab-separated-values";
+            case "json": return "application/json";
+            case "yaml": case "yml": return "application/yaml";
+            case "toml": return "application/toml";
+            case "xml": return "application/xml";
+            case "html": case "htm": return "text/html";
+            case "css": return "text/css";
+            case "js": case "mjs": case "cjs": return "text/javascript";
+            case "svg": return "image/svg+xml";
+        }}
+        String mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        if (mimeType != null) return mimeType;
+        return "application/octet-stream";
+    }}
+
+    private boolean isReadableTextFile(String filename, String mimeType) {{
+        if (mimeType != null) {{
+            String lowerMimeType = mimeType.toLowerCase(Locale.ROOT);
+            if (lowerMimeType.startsWith("text/") || "application/json".equals(lowerMimeType)
+                    || "application/yaml".equals(lowerMimeType) || "application/toml".equals(lowerMimeType)
+                    || "application/xml".equals(lowerMimeType)
+                    || "application/javascript".equals(lowerMimeType) || "image/svg+xml".equals(lowerMimeType)
+                    || lowerMimeType.endsWith("+json") || lowerMimeType.endsWith("+xml")) return true;
+        }}
+        int dot = filename.lastIndexOf('.');
+        if (dot < 0 || dot == filename.length() - 1) return false;
+        String extension = filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return "yaml".equals(extension) || "yml".equals(extension) || "txt".equals(extension)
+                || "md".equals(extension) || "markdown".equals(extension) || "csv".equals(extension)
+                || "tsv".equals(extension) || "json".equals(extension)
+                || "xml".equals(extension) || "html".equals(extension) || "htm".equals(extension)
+                || "js".equals(extension) || "mjs".equals(extension) || "cjs".equals(extension)
+                || "css".equals(extension) || "ts".equals(extension) || "tsx".equals(extension)
+                || "jsx".equals(extension) || "svg".equals(extension) || "toml".equals(extension)
+                || "ini".equals(extension) || "cfg".equals(extension) || "conf".equals(extension)
+                || "properties".equals(extension) || "env".equals(extension) || "log".equals(extension)
+                || "sh".equals(extension) || "py".equals(extension) || "rs".equals(extension)
+                || "java".equals(extension) || "kt".equals(extension) || "c".equals(extension)
+                || "cpp".equals(extension) || "h".equals(extension) || "sql".equals(extension);
+    }}
+
     private Uri findProjectChild(Uri treeUri, Uri parentUri, String name) throws Exception {{
         String parentId = parentUri.equals(treeUri)
                 ? DocumentsContract.getTreeDocumentId(treeUri)
@@ -370,9 +422,9 @@ public class MainActivity extends Activity {{
         return parentUri;
     }}
 
-    private Uri createYamlDocument(Uri treeUri, Uri parentUri, String filename) throws Exception {{
+    private Uri createProjectDocument(Uri treeUri, Uri parentUri, String filename) throws Exception {{
         Uri created = DocumentsContract.createDocument(
-                getContentResolver(), documentUriForParent(treeUri, parentUri), "application/yaml", filename);
+                getContentResolver(), documentUriForParent(treeUri, parentUri), mimeTypeForFilename(filename), filename);
         if (created == null) throw new IOException("Unable to create " + filename);
         Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
         String actualName = documentDisplayName(documentUri);
@@ -432,7 +484,7 @@ public class MainActivity extends Activity {{
         Uri existing = findProjectChild(treeUri, parentUri, filename);
         Uri documentUri = existing;
         if (documentUri == null) {{
-            documentUri = createYamlDocument(treeUri, parentUri, filename);
+            documentUri = createProjectDocument(treeUri, parentUri, filename);
         }}
         try (java.io.OutputStream output = getContentResolver().openOutputStream(documentUri, "wt")) {{
             if (output == null) throw new IOException("Unable to write " + filename);
@@ -444,8 +496,6 @@ public class MainActivity extends Activity {{
         java.util.Iterator<String> paths = files.keys();
         while (paths.hasNext()) {{
             String relativePath = paths.next();
-            String lowerPath = relativePath.toLowerCase(Locale.ROOT);
-            if (!lowerPath.endsWith(".yaml") && !lowerPath.endsWith(".yml")) continue;
             writeProjectFile(treeUri, relativePath, files.optString(relativePath, ""));
         }}
     }}
@@ -527,14 +577,13 @@ public class MainActivity extends Activity {{
             String relativePath = parentPath.length() == 0 ? name : parentPath + "/" + name;
             boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)
                     || (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
-            String lowerName = name.toLowerCase(Locale.ROOT);
-            boolean isYamlFile = lowerName.endsWith(".yaml") || lowerName.endsWith(".yml");
-            if (isDirectory || (!isYamlFile && hasChildDocuments(treeUri, documentId))) {{
+            boolean isTextFile = isReadableTextFile(name, mimeType);
+            if (isDirectory || (!isTextFile && hasChildDocuments(treeUri, documentId))) {{
                 readProjectFiles(treeUri, documentId, relativePath, files);
                 continue;
             }}
 
-            if (!isYamlFile) continue;
+            if (!isTextFile) continue;
             Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
             try (InputStream input = getContentResolver().openInputStream(documentUri)) {{
                 if (input != null) {{

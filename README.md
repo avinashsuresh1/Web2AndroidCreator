@@ -55,6 +55,28 @@ An `.apk` (Android Package) file is simply a **standard ZIP archive**. If you ch
 * **Integrated Async Compiler**: Spawns compilation threads that build APKs without blocking the user interface loop. Direct builds use AAPT2, javac, D8, zipalign, and apksigner for aligned v2+ APK signatures.
 * **Mobile Preview**: Run and inspect your web app in a phone-sized frame to check mobile responsiveness.
 
+### Project File Types on Android
+
+When an Android web app uses the project-folder picker, the converter assigns a MIME type from the file extension when it creates a project file. This helps Android document providers preserve the intended filename. Common mappings are:
+
+| Extensions | MIME type |
+| --- | --- |
+| `.txt`, `.ini`, `.cfg`, `.conf`, `.properties`, `.env`, `.log` | `text/plain` |
+| `.md`, `.markdown` | `text/markdown` |
+| `.csv` | `text/csv` |
+| `.tsv` | `text/tab-separated-values` |
+| `.json` | `application/json` |
+| `.yaml`, `.yml` | `application/yaml` |
+| `.toml` | `application/toml` |
+| `.xml` | `application/xml` |
+| `.html`, `.htm` | `text/html` |
+| `.css` | `text/css` |
+| `.js`, `.mjs`, `.cjs` | `text/javascript` |
+| `.ts`, `.tsx`, `.jsx`, `.sh`, `.py`, `.rs`, `.java`, `.kt`, `.c`, `.cpp`, `.h`, `.sql` | `text/plain` |
+| `.svg` | `image/svg+xml` |
+
+Other extensions use Android's MIME database when it has a match.
+
 ---
 
 ## Prerequisites
