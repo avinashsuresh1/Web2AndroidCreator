@@ -354,11 +354,20 @@ public class MainActivity extends Activity {{
         return null;
     }}
 
+    private Uri documentUriForParent(Uri treeUri, Uri parentUri) {{
+        if (parentUri.equals(treeUri)) {{
+            return DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+        }}
+        return parentUri;
+    }}
+
     private Uri ensureProjectDirectory(Uri treeUri, Uri parentUri, String name) throws Exception {{
         Uri existing = findProjectChild(treeUri, parentUri, name);
         if (existing != null) return existing;
         Uri created = DocumentsContract.createDocument(
-                getContentResolver(), parentUri, DocumentsContract.Document.MIME_TYPE_DIR, name);
+                getContentResolver(), documentUriForParent(treeUri, parentUri),
+                DocumentsContract.Document.MIME_TYPE_DIR, name);
         if (created == null) throw new IOException("Unable to create folder " + name);
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
     }}
@@ -393,7 +402,7 @@ public class MainActivity extends Activity {{
         Uri documentUri = existing;
         if (documentUri == null) {{
             Uri created = DocumentsContract.createDocument(
-                    getContentResolver(), parentUri, "text/plain", filename);
+                    getContentResolver(), documentUriForParent(treeUri, parentUri), "text/plain", filename);
             if (created == null) throw new IOException("Unable to create " + filename);
             documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
         }}
