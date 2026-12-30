@@ -332,6 +332,32 @@ public class MainActivity extends Activity {{
         }}
     }}
 
+    private boolean isYamlName(String name) {{
+        String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return lowerName.endsWith(".yaml") || lowerName.endsWith(".yml");
+    }}
+
+    private boolean isYamlFileName(String name) {{
+        String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        return isYamlName(name) || lowerName.endsWith(".yaml.txt") || lowerName.endsWith(".yml.txt");
+    }}
+
+    private String logicalYamlName(String name) {{
+        String lowerName = name.toLowerCase(Locale.ROOT);
+        if (lowerName.endsWith(".yaml.txt") || lowerName.endsWith(".yml.txt")) {{
+            return name.substring(0, name.length() - 4);
+        }}
+        return name;
+    }}
+
+    private String documentDisplayName(Uri documentUri) throws Exception {{
+        try (Cursor cursor = getContentResolver().query(documentUri,
+                new String[] {{ DocumentsContract.Document.COLUMN_DISPLAY_NAME }}, null, null, null)) {{
+            if (cursor == null || !cursor.moveToFirst()) return null;
+            return cursor.getString(cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME));
+        }}
+    }}
+
     private Uri findProjectChild(Uri treeUri, Uri parentUri, String name) throws Exception {{
         String parentId = parentUri.equals(treeUri)
                 ? DocumentsContract.getTreeDocumentId(treeUri)
@@ -345,13 +371,18 @@ public class MainActivity extends Activity {{
             if (cursor == null) return null;
             int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
             int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            Uri legacyYamlTextMatch = null;
             while (cursor.moveToNext()) {{
-                if (name.equals(cursor.getString(nameColumn))) {{
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idColumn));
+                String childName = cursor.getString(nameColumn);
+                Uri childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, cursor.getString(idColumn));
+                if (name.equals(childName)) return childUri;
+                if (legacyYamlTextMatch == null && isYamlName(name)
+                        && (name + ".txt").equalsIgnoreCase(childName)) {{
+                    legacyYamlTextMatch = childUri;
                 }}
             }}
+            return legacyYamlTextMatch;
         }}
-        return null;
     }}
 
     private Uri documentUriForParent(Uri treeUri, Uri parentUri) {{
@@ -360,6 +391,29 @@ public class MainActivity extends Activity {{
                     treeUri, DocumentsContract.getTreeDocumentId(treeUri));
         }}
         return parentUri;
+    }}
+
+    private Uri createYamlDocument(Uri treeUri, Uri parentUri, String filename) throws Exception {{
+        Uri created = DocumentsContract.createDocument(
+                getContentResolver(), documentUriForParent(treeUri, parentUri), "application/yaml", filename);
+        if (created == null) throw new IOException("Unable to create " + filename);
+        Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
+        String actualName = documentDisplayName(documentUri);
+        if (filename.equals(actualName)) return documentUri;
+
+        Uri renamed = null;
+        try {{
+            renamed = DocumentsContract.renameDocument(getContentResolver(), documentUri, filename);
+        }} catch (Exception ignored) {{
+        }}
+        if (renamed != null) {{
+            documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(renamed));
+        }}
+        actualName = documentDisplayName(documentUri);
+        if (filename.equals(actualName)) return documentUri;
+
+        DocumentsContract.deleteDocument(getContentResolver(), documentUri);
+        throw new IOException("Android created '" + actualName + "' instead of '" + filename + "'.");
     }}
 
     private Uri ensureProjectDirectory(Uri treeUri, Uri parentUri, String name) throws Exception {{
@@ -400,15 +454,34 @@ public class MainActivity extends Activity {{
             throw new IOException("Invalid project file name.");
         Uri existing = findProjectChild(treeUri, parentUri, filename);
         Uri documentUri = existing;
+        Uri legacyYamlText = null;
+        if (existing != null && isYamlName(filename)) {{
+            String existingName = documentDisplayName(existing);
+            if ((filename + ".txt").equalsIgnoreCase(existingName)) {{
+                Uri renamed = null;
+                try {{
+                    renamed = DocumentsContract.renameDocument(getContentResolver(), existing, filename);
+                }} catch (Exception ignored) {{
+                }}
+                if (renamed != null) {{
+                    documentUri = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri, DocumentsContract.getDocumentId(renamed));
+                }}
+                if (!filename.equalsIgnoreCase(documentDisplayName(documentUri))) {{
+                    legacyYamlText = existing;
+                    documentUri = createYamlDocument(treeUri, parentUri, filename);
+                }}
+            }}
+        }}
         if (documentUri == null) {{
-            Uri created = DocumentsContract.createDocument(
-                    getContentResolver(), documentUriForParent(treeUri, parentUri), "text/plain", filename);
-            if (created == null) throw new IOException("Unable to create " + filename);
-            documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
+            documentUri = createYamlDocument(treeUri, parentUri, filename);
         }}
         try (java.io.OutputStream output = getContentResolver().openOutputStream(documentUri, "wt")) {{
             if (output == null) throw new IOException("Unable to write " + filename);
             output.write(content.getBytes(StandardCharsets.UTF_8));
+        }}
+        if (legacyYamlText != null && !DocumentsContract.deleteDocument(getContentResolver(), legacyYamlText)) {{
+            throw new IOException("Saved " + filename + " but could not remove its old .yaml.txt copy.");
         }}
     }}
 
@@ -473,8 +546,9 @@ public class MainActivity extends Activity {{
         ArrayList<String> names = new ArrayList<>();
         ArrayList<String> mimeTypes = new ArrayList<>();
         ArrayList<Integer> documentFlags = new ArrayList<>();
-        try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {{
-            if (cursor == null) return;
+        Cursor childCursor = getContentResolver().query(childrenUri, columns, null, null, null);
+        if (childCursor == null) return;
+        try (Cursor cursor = childCursor) {{
             int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
             int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
             int mimeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
@@ -498,18 +572,18 @@ public class MainActivity extends Activity {{
             String relativePath = parentPath.length() == 0 ? name : parentPath + "/" + name;
             boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)
                     || (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
-            String lowerName = name.toLowerCase(Locale.ROOT);
-            if (isDirectory || (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")
-                    && hasChildDocuments(treeUri, documentId))) {{
+            if (isDirectory || (!isYamlFileName(name) && hasChildDocuments(treeUri, documentId))) {{
                 readProjectFiles(treeUri, documentId, relativePath, files);
                 continue;
             }}
 
-            if (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")) continue;
+            if (!isYamlFileName(name)) continue;
             Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+            String logicalName = logicalYamlName(name);
+            String logicalPath = parentPath.length() == 0 ? logicalName : parentPath + "/" + logicalName;
             try (InputStream input = getContentResolver().openInputStream(documentUri)) {{
                 if (input != null) {{
-                    files.put(relativePath, new String(readAll(input), StandardCharsets.UTF_8));
+                    files.put(logicalPath, new String(readAll(input), StandardCharsets.UTF_8));
                 }}
             }}
         }}
