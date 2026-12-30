@@ -466,32 +466,62 @@ public class MainActivity extends Activity {{
         String[] columns = {{
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_FLAGS
         }};
+        ArrayList<String> documentIds = new ArrayList<>();
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<String> mimeTypes = new ArrayList<>();
+        ArrayList<Integer> documentFlags = new ArrayList<>();
         try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {{
             if (cursor == null) return;
             int idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
             int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
-            int mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            int mimeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            int flagsColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
             while (cursor.moveToNext()) {{
-                String documentId = cursor.getString(idColumn);
-                String name = cursor.getString(nameColumn);
-                String mimeType = cursor.getString(mimeColumn);
-                if (name == null || name.length() == 0) continue;
-                String relativePath = parentPath.length() == 0 ? name : parentPath + "/" + name;
-                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)) {{
-                    readProjectFiles(treeUri, documentId, relativePath, files);
-                }} else {{
-                    String lowerName = name.toLowerCase(Locale.ROOT);
-                    if (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")) continue;
-                    Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
-                    try (InputStream input = getContentResolver().openInputStream(documentUri)) {{
-                        if (input != null) {{
-                            files.put(relativePath, new String(readAll(input), StandardCharsets.UTF_8));
-                        }}
-                    }}
+                documentIds.add(cursor.getString(idColumn));
+                names.add(cursor.getString(nameColumn));
+                mimeTypes.add(mimeColumn >= 0 && !cursor.isNull(mimeColumn) ? cursor.getString(mimeColumn) : null);
+                documentFlags.add(flagsColumn >= 0 && !cursor.isNull(flagsColumn) ? cursor.getInt(flagsColumn) : 0);
+            }}
+        }}
+
+        // Finish reading the current directory before querying its children. Some SAF
+        // providers cannot keep a parent cursor open while a nested query is running.
+        for (int i = 0; i < documentIds.size(); i++) {{
+            String documentId = documentIds.get(i);
+            String name = names.get(i);
+            String mimeType = mimeTypes.get(i);
+            int flags = documentFlags.get(i);
+            if (documentId == null || name == null || name.length() == 0) continue;
+            String relativePath = parentPath.length() == 0 ? name : parentPath + "/" + name;
+            boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)
+                    || (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
+            String lowerName = name.toLowerCase(Locale.ROOT);
+            if (isDirectory || (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")
+                    && hasChildDocuments(treeUri, documentId))) {{
+                readProjectFiles(treeUri, documentId, relativePath, files);
+                continue;
+            }}
+
+            if (!lowerName.endsWith(".yaml") && !lowerName.endsWith(".yml")) continue;
+            Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId);
+            try (InputStream input = getContentResolver().openInputStream(documentUri)) {{
+                if (input != null) {{
+                    files.put(relativePath, new String(readAll(input), StandardCharsets.UTF_8));
                 }}
             }}
+        }}
+    }}
+
+    private boolean hasChildDocuments(Uri treeUri, String documentId) {{
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, documentId);
+        try (Cursor cursor = getContentResolver().query(childrenUri,
+                new String[] {{ DocumentsContract.Document.COLUMN_DOCUMENT_ID }}, null, null, null)) {{
+            return cursor != null && cursor.moveToFirst();
+        }} catch (Exception ignored) {{
+            return false;
         }}
     }}
 
