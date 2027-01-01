@@ -61,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.UUID;
 import org.json.JSONObject;
 
 public class MainActivity extends Activity {{
@@ -440,32 +441,93 @@ public class MainActivity extends Activity {{
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(created));
     }}
 
-    private Uri findProjectFile(Uri treeUri, String relativePath) throws Exception {{
-        String[] parts = relativePath.split("/");
-        if (parts.length == 0) return null;
-        Uri parentUri = treeUri;
-        for (int i = 0; i < parts.length - 1; i++) {{
-            if (parts[i].length() == 0 || ".".equals(parts[i]) || "..".equals(parts[i])) return null;
-            parentUri = findProjectChild(treeUri, parentUri, parts[i]);
-            if (parentUri == null) return null;
+    private String[] splitProjectPath(String relativePath) throws IOException {{
+        if (relativePath == null) throw new IOException("Invalid project file path.");
+        String normalized = relativePath.replace('\\\\', '/');
+        String[] rawParts = normalized.split("/");
+        ArrayList<String> parts = new ArrayList<>();
+        for (String part : rawParts) {{
+            if (part.length() == 0 || ".".equals(part)) continue;
+            if ("..".equals(part)) throw new IOException("Invalid project file path.");
+            parts.add(part);
         }}
-        String filename = parts[parts.length - 1];
-        if (filename.length() == 0 || ".".equals(filename) || "..".equals(filename)) return null;
-        return findProjectChild(treeUri, parentUri, filename);
+        if (parts.isEmpty()) throw new IOException("Invalid project file path.");
+        return parts.toArray(new String[0]);
     }}
 
-    private void writeProjectFile(Uri treeUri, String relativePath, String content) throws Exception {{
-        String[] parts = relativePath.split("/");
-        if (parts.length == 0) throw new IOException("Invalid project file path.");
+    private String joinParentPath(String[] parts) {{
+        StringBuilder parent = new StringBuilder();
+        for (int i = 0; i < parts.length - 1; i++) {{
+            if (parent.length() > 0) parent.append('/');
+            parent.append(parts[i]);
+        }}
+        return parent.toString();
+    }}
+
+    private Uri findProjectParent(Uri treeUri, String[] parts, boolean createMissing) throws Exception {{
         Uri parentUri = treeUri;
         for (int i = 0; i < parts.length - 1; i++) {{
-            if (parts[i].length() == 0 || ".".equals(parts[i]) || "..".equals(parts[i]))
-                throw new IOException("Invalid project file path.");
-            parentUri = ensureProjectDirectory(treeUri, parentUri, parts[i]);
+            if (createMissing) {{
+                parentUri = ensureProjectDirectory(treeUri, parentUri, parts[i]);
+            }} else {{
+                parentUri = findProjectChild(treeUri, parentUri, parts[i]);
+                if (parentUri == null) return null;
+            }}
         }}
+        return parentUri;
+    }}
+
+    private boolean hasChildWithNameIgnoreCase(Uri treeUri, Uri parentUri, String name) throws Exception {{
+        String parentId = parentUri.equals(treeUri)
+                ? DocumentsContract.getTreeDocumentId(treeUri)
+                : DocumentsContract.getDocumentId(parentUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
+        String[] columns = {{ DocumentsContract.Document.COLUMN_DISPLAY_NAME }};
+        try (Cursor cursor = getContentResolver().query(childrenUri, columns, null, null, null)) {{
+            if (cursor == null) return false;
+            int nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+            while (cursor.moveToNext()) {{
+                String childName = cursor.getString(nameColumn);
+                if (childName != null && name.equalsIgnoreCase(childName)) return true;
+            }}
+        }}
+        return false;
+    }}
+
+    private boolean isDirectoryDocument(Uri documentUri) {{
+        String[] columns = {{
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_FLAGS
+        }};
+        try (Cursor cursor = getContentResolver().query(documentUri, columns, null, null, null)) {{
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            int mimeColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+            int flagsColumn = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
+            String mimeType = mimeColumn >= 0 && !cursor.isNull(mimeColumn) ? cursor.getString(mimeColumn) : null;
+            int flags = flagsColumn >= 0 && !cursor.isNull(flagsColumn) ? cursor.getInt(flagsColumn) : 0;
+            return DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)
+                    || (flags & DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0;
+        }} catch (Exception ignored) {{
+            return false;
+        }}
+    }}
+
+    private Uri findProjectFile(Uri treeUri, String relativePath) throws Exception {{
+        String[] parts;
+        try {{
+            parts = splitProjectPath(relativePath);
+        }} catch (IOException ignored) {{
+            return null;
+        }}
+        Uri parentUri = findProjectParent(treeUri, parts, false);
+        if (parentUri == null) return null;
+        return findProjectChild(treeUri, parentUri, parts[parts.length - 1]);
+    }}
+
+    private void writeProjectFileBytes(Uri treeUri, String relativePath, byte[] bytes) throws Exception {{
+        String[] parts = splitProjectPath(relativePath);
+        Uri parentUri = findProjectParent(treeUri, parts, true);
         String filename = parts[parts.length - 1];
-        if (filename.length() == 0 || ".".equals(filename) || "..".equals(filename))
-            throw new IOException("Invalid project file name.");
         Uri existing = findProjectChild(treeUri, parentUri, filename);
         Uri documentUri = existing;
         if (documentUri == null) {{
@@ -473,8 +535,12 @@ public class MainActivity extends Activity {{
         }}
         try (java.io.OutputStream output = getContentResolver().openOutputStream(documentUri, "wt")) {{
             if (output == null) throw new IOException("Unable to write " + filename);
-            output.write(content.getBytes(StandardCharsets.UTF_8));
+            output.write(bytes);
         }}
+    }}
+
+    private void writeProjectFile(Uri treeUri, String relativePath, String content) throws Exception {{
+        writeProjectFileBytes(treeUri, relativePath, content.getBytes(StandardCharsets.UTF_8));
     }}
 
     private void writeProjectFiles(Uri treeUri, JSONObject files) throws Exception {{
@@ -492,15 +558,120 @@ public class MainActivity extends Activity {{
         }}
     }}
 
-    private void renameProjectFile(Uri treeUri, String oldPath, String newPath) throws Exception {{
-        Uri oldUri = findProjectFile(treeUri, oldPath);
-        if (oldUri == null) return;
+    private String createTempRenameName(Uri treeUri, Uri parentUri, String targetName) throws Exception {{
+        int dot = targetName.lastIndexOf('.');
+        String ext = dot > 0 ? targetName.substring(dot) : "";
+        for (int attempt = 0; attempt < 20; attempt++) {{
+            String candidate = "ren_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + ext;
+            if (!hasChildWithNameIgnoreCase(treeUri, parentUri, candidate)) {{
+                return candidate;
+            }}
+        }}
+        throw new IOException("Unable to create a temporary name for " + targetName);
+    }}
+
+    private Uri tryRenameDocument(Uri treeUri, Uri documentUri, String targetName) {{
+        try {{
+            Uri renamed = DocumentsContract.renameDocument(getContentResolver(), documentUri, targetName);
+            if (renamed == null) return null;
+            return DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getDocumentId(renamed));
+        }} catch (Exception ignored) {{
+            return null;
+        }}
+    }}
+
+    private boolean renameDocumentInPlace(Uri treeUri, Uri parentUri, Uri oldUri, String oldName,
+            String newName, boolean isCaseOnlyRename) throws Exception {{
+        Uri renamedUri = tryRenameDocument(treeUri, oldUri, newName);
+        if (renamedUri != null) {{
+            String actualName = documentDisplayName(renamedUri);
+            if (newName.equals(actualName)) return true;
+            Uri restoredUri = tryRenameDocument(treeUri, renamedUri, oldName);
+            if (!isCaseOnlyRename) return false;
+            oldUri = restoredUri != null ? restoredUri : renamedUri;
+        }}
+
+        if (!isCaseOnlyRename) return false;
+
+        String tempName = createTempRenameName(treeUri, parentUri, newName);
+        Uri tempUri = tryRenameDocument(treeUri, oldUri, tempName);
+        if (tempUri == null) return false;
+
+        Uri finalUri = tryRenameDocument(treeUri, tempUri, newName);
+        if (finalUri != null && newName.equals(documentDisplayName(finalUri))) {{
+            return true;
+        }}
+        tryRenameDocument(treeUri, finalUri != null ? finalUri : tempUri, oldName);
+        return false;
+    }}
+
+    private void copyAndDeleteProjectFile(Uri treeUri, Uri oldUri, String oldPath,
+            Uri newParentUri, String newName) throws Exception {{
+        byte[] bytes;
         try (InputStream input = getContentResolver().openInputStream(oldUri)) {{
             if (input == null) throw new IOException("Unable to read " + oldPath);
-            String contents = new String(readAll(input), StandardCharsets.UTF_8);
-            writeProjectFile(treeUri, newPath, contents);
+            bytes = readAll(input);
         }}
-        DocumentsContract.deleteDocument(getContentResolver(), oldUri);
+        Uri targetUri = createProjectDocument(treeUri, newParentUri, newName);
+        try (java.io.OutputStream output = getContentResolver().openOutputStream(targetUri, "wt")) {{
+            if (output == null) throw new IOException("Unable to write " + newName);
+            output.write(bytes);
+        }} catch (Exception e) {{
+            try {{
+                DocumentsContract.deleteDocument(getContentResolver(), targetUri);
+            }} catch (Exception ignored) {{
+            }}
+            throw e;
+        }}
+        if (!DocumentsContract.deleteDocument(getContentResolver(), oldUri)) {{
+            throw new IOException("Unable to delete " + oldPath + " after renaming.");
+        }}
+    }}
+
+    private void renameProjectFile(Uri treeUri, String oldPath, String newPath) throws Exception {{
+        String[] oldParts = splitProjectPath(oldPath);
+        String[] newParts = splitProjectPath(newPath);
+        String oldParentPath = joinParentPath(oldParts);
+        String newParentPath = joinParentPath(newParts);
+        String oldName = oldParts[oldParts.length - 1];
+        String newName = newParts[newParts.length - 1];
+
+        Uri oldParentUri = findProjectParent(treeUri, oldParts, false);
+        Uri oldUri = oldParentUri == null ? null : findProjectChild(treeUri, oldParentUri, oldName);
+        if (oldUri == null) throw new IOException("File not found: " + oldPath);
+
+        if (oldParentPath.equals(newParentPath) && oldName.equals(newName)) return;
+
+        boolean isDirectory = isDirectoryDocument(oldUri);
+        if (oldParentPath.equals(newParentPath)) {{
+            boolean isCaseOnlyRename = oldName.equalsIgnoreCase(newName);
+            if (!isCaseOnlyRename && findProjectChild(treeUri, oldParentUri, newName) != null) {{
+                throw new IOException("A file already exists at " + newPath);
+            }}
+            if (renameDocumentInPlace(treeUri, oldParentUri, oldUri, oldName, newName, isCaseOnlyRename)) {{
+                return;
+            }}
+            if (isDirectory) {{
+                throw new IOException("Unable to rename folder " + oldPath + " to " + newPath);
+            }}
+            if (isCaseOnlyRename) {{
+                throw new IOException("Unable to rename " + oldPath + " to " + newPath);
+            }}
+            copyAndDeleteProjectFile(treeUri, oldUri, oldPath, oldParentUri, newName);
+            return;
+        }}
+
+        if (isDirectory) {{
+            throw new IOException("Moving folders is not supported: " + oldPath);
+        }}
+        Uri existingParentUri = findProjectParent(treeUri, newParts, false);
+        if (existingParentUri != null && findProjectChild(treeUri, existingParentUri, newName) != null) {{
+            throw new IOException("A file already exists at " + newPath);
+        }}
+        Uri newParentUri = existingParentUri != null
+                ? existingParentUri
+                : findProjectParent(treeUri, newParts, true);
+        copyAndDeleteProjectFile(treeUri, oldUri, oldPath, newParentUri, newName);
     }}
 
     private JSONObject createProjectDirectory(Uri parentTreeUri, JSONObject defaultFiles) throws Exception {{
